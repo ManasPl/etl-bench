@@ -1,0 +1,20 @@
+# Two separate Postgres servers: the scheduler's metadata, and the warehouse the ETL loads into.
+services:
+  scheduler-db:
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: sched, POSTGRES_PASSWORD: sched, POSTGRES_DB: sched}
+    ports: ["5440:5432"]
+    volumes: [scheduler-db:/var/lib/postgresql/data]
+  warehouse:
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: wh, POSTGRES_PASSWORD: wh, POSTGRES_DB: wh}
+    ports: ["5439:5432"]
+    shm_size: 1g
+    # Sized for bulk loads on a 16 GB laptop: bigger WAL before checkpoints, more memory per sort.
+    command: >
+      postgres -c shared_buffers=1GB -c max_wal_size=8GB -c checkpoint_timeout=15min
+      -c work_mem=64MB -c maintenance_work_mem=512MB -c max_connections=200
+    volumes: [warehouse:/var/lib/postgresql/data]
+volumes:
+  scheduler-db:
+  warehouse:

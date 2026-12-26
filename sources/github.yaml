@@ -1,0 +1,72 @@
+# GitHub Archive: every public GitHub event, one gzipped JSON-lines file per hour (UTC).
+# Commit authors' names, emails and messages are in the payload; none of it is extracted.
+name: github
+title: GitHub public events
+partition: hour
+url: https://data.gharchive.org/{yyyy}-{mm}-{dd}-{h}.json.gz
+format: ndjson_gz
+table: github_events
+table_partition: day            # coarser than the work partition, so loads DELETE their hour
+time_column: created_at
+schedule: {cron: "10 * * * *", lag_hours: 1}     # each hour is published ~5 minutes after it ends
+
+columns:
+  id: {from: id, type: bigint}
+  type: {from: type, type: text}
+  created_at: {from: created_at, type: timestamp}
+  actor_login: {from: actor.login, type: text}
+  repo_name: {from: repo.name, type: text}
+  action: {from: payload.action, type: text}
+  push_size: {from: payload.size, type: integer}
+  ref_type: {from: payload.ref_type, type: text}
+
+derive:
+  is_bot: {type: boolean, sql: "ENDS_WITH(actor_login, '[bot]')"}
+
+rules:
+  - {reason: missing repo, when: "repo_name IS NULL"}
+  - {reason: missing actor, when: "actor_login IS NULL"}
+  - reason: unknown event type
+    when: >-
+      type NOT IN ('CommitCommentEvent', 'CreateEvent', 'DeleteEvent', 'DiscussionEvent', 'ForkEvent',
+      'GollumEvent', 'IssueCommentEvent', 'IssuesEvent', 'MemberEvent', 'PublicEvent', 'PullRequestEvent',
+      'PullRequestReviewEvent', 'PullRequestReviewCommentEvent', 'PullRequestReviewThreadEvent', 'PushEvent',
+      'ReleaseEvent', 'SponsorshipEvent', 'WatchEvent')
+
+aggregates:
+  - table: github_hourly
+    time_column: hour
+    create: |
+      CREATE TABLE IF NOT EXISTS github_hourly (
+        hour timestamp NOT NULL, type text NOT NULL, events integer NOT NULL, bot_events integer NOT NULL,
+        actors integer NOT NULL, repos integer NOT NULL, pushed_commits bigint,
+        PRIMARY KEY (hour, type))
+    refresh: |
+      INSERT INTO github_hourly
+      SELECT date_trunc('hour', created_at), type, count(*), count(*) FILTER (WHERE is_bot),
+             count(DISTINCT actor_login), count(DISTINCT repo_name), sum(push_size)
+      FROM github_events WHERE created_at >= $1 AND created_at < $2
+      GROUP BY 1, 2
+  - table: github_repo_hourly    # repos that gained stars or opened PRs (for "trending")
+    time_column: hour
+    create: |
+      CREATE TABLE IF NOT EXISTS github_repo_hourly (
+        hour timestamp NOT NULL, repo_name text NOT NULL, stars integer NOT NULL, prs_opened integer NOT NULL,
+        PRIMARY KEY (hour, repo_name))
+    refresh: |
+      INSERT INTO github_repo_hourly
+      SELECT date_trunc('hour', created_at), repo_name,
+             count(*) FILTER (WHERE type = 'WatchEvent'),
+             count(*) FILTER (WHERE type = 'PullRequestEvent' AND action = 'opened')
+      FROM github_events
+      WHERE created_at >= $1 AND created_at < $2
+        AND (type = 'WatchEvent' OR (type = 'PullRequestEvent' AND action = 'opened'))
+      GROUP BY 1, 2
+
+datasets:
+  github_2025w37_01h: {from: "2025-09-08T00", to: "2025-09-08T00"}
+  github_2025w37_06h: {from: "2025-09-08T00", to: "2025-09-08T05"}
+  github_2025w37_1d: {from: "2025-09-08T00", to: "2025-09-08T23"}
+  github_2025w37_1w: {from: "2025-09-08T00", to: "2025-09-14T23"}
+  # One sample hour a week since then: shows the public feed shrinking (KNOWLEDGE.md section 3).
+  github_feed_history: {from: "2025-09-10T14", to: "2026-12-23T14", step_hours: 168}

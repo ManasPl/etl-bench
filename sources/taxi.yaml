@@ -1,0 +1,79 @@
+# NYC Taxi & Limousine Commission: every yellow-cab trip, one Parquet file per month.
+# Times are New York local time, as published.
+name: taxi
+title: NYC yellow taxi trips
+partition: month
+url: https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_{yyyy}-{mm}.parquet
+format: parquet
+table: taxi_trips
+table_partition: month          # warehouse table partitions; equal to the work partition, so loads TRUNCATE
+time_column: pickup_at
+schedule: {cron: "0 12 1 * *", lag_months: 2}   # NYC publishes about two months late
+
+columns:
+  pickup_at: {from: tpep_pickup_datetime, type: timestamp}
+  dropoff_at: {from: tpep_dropoff_datetime, type: timestamp}
+  passenger_count: {from: passenger_count, type: smallint}
+  trip_distance: {from: trip_distance, type: double precision}
+  pu_zone: {from: PULocationID, type: smallint}
+  do_zone: {from: DOLocationID, type: smallint}
+  payment_type: {from: payment_type, type: smallint}
+  fare_amount: {from: fare_amount, type: "numeric(10,2)"}
+  tip_amount: {from: tip_amount, type: "numeric(10,2)"}
+  tolls_amount: {from: tolls_amount, type: "numeric(10,2)"}
+  total_amount: {from: total_amount, type: "numeric(10,2)"}
+
+derive:
+  duration_min:
+    type: double precision
+    sql: "(EXTRACT(EPOCH FROM dropoff_at) - EXTRACT(EPOCH FROM pickup_at)) / 60.0"
+  speed_mph:
+    type: double precision
+    sql: "CASE WHEN dropoff_at > pickup_at THEN trip_distance * 3600.0 / (EXTRACT(EPOCH FROM dropoff_at) - EXTRACT(EPOCH FROM pickup_at)) END"
+
+# A row is rejected with the reason of the first rule it matches.
+rules:
+  - {reason: negative fare, when: "fare_amount < 0"}
+  - {reason: negative total, when: "total_amount < 0"}
+  - {reason: drop-off before pick-up, when: "dropoff_at < pickup_at"}
+  - {reason: zero duration, when: "dropoff_at = pickup_at"}
+  - {reason: zero distance, when: "trip_distance <= 0"}
+  - {reason: distance over 200 miles, when: "trip_distance > 200"}
+  - {reason: trip over 24 hours, when: "duration_min > 1440"}
+  - {reason: speed over 100 mph, when: "speed_mph > 100"}
+  - {reason: unknown pickup zone, when: "pu_zone NOT BETWEEN 1 AND 263"}
+  - {reason: unknown drop-off zone, when: "do_zone NOT BETWEEN 1 AND 263"}
+
+# Small reference tables loaded into the warehouse as-is (a dimension table, joined at query time).
+dimensions:
+  - table: taxi_zones
+    url: https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv
+    columns: {zone_id: {from: LocationID, type: smallint}, borough: {from: Borough, type: text},
+              zone: {from: Zone, type: text}, service_zone: {from: service_zone, type: text}}
+
+# Rebuilt for each partition inside the load transaction ($1, $2 = the partition's start and end).
+aggregates:
+  - table: taxi_hourly
+    time_column: hour
+    create: |
+      CREATE TABLE IF NOT EXISTS taxi_hourly (
+        hour timestamp NOT NULL, pu_zone smallint NOT NULL, trips integer NOT NULL, passengers bigint,
+        distance double precision, fares numeric(14,2), tips numeric(14,2), total numeric(14,2),
+        card_trips integer, card_fares numeric(14,2), card_tips numeric(14,2),
+        avg_speed_mph double precision, avg_duration_min double precision, airport_trips integer,
+        PRIMARY KEY (hour, pu_zone))
+    refresh: |
+      INSERT INTO taxi_hourly
+      SELECT date_trunc('hour', pickup_at), pu_zone, count(*), sum(passenger_count), sum(trip_distance),
+             sum(fare_amount), sum(tip_amount), sum(total_amount),
+             count(*) FILTER (WHERE payment_type = 1), sum(fare_amount) FILTER (WHERE payment_type = 1),
+             sum(tip_amount) FILTER (WHERE payment_type = 1),
+             avg(speed_mph), avg(duration_min), count(*) FILTER (WHERE pu_zone IN (1, 132, 138))
+      FROM taxi_trips WHERE pickup_at >= $1 AND pickup_at < $2
+      GROUP BY 1, 2
+
+datasets:   # fixed ranges for backfills and experiments
+  taxi_2023_01m: {from: "2023-01", to: "2023-01"}
+  taxi_2023_03m: {from: "2023-01", to: "2023-03"}
+  taxi_2023_06m: {from: "2023-01", to: "2023-06"}
+  taxi_2023_12m: {from: "2023-01", to: "2023-12"}

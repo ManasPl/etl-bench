@@ -91,11 +91,13 @@ COMMIT;
 
 That's why the transform rejects rows from outside the partition. The load writes straight into March's own table, and Postgres refuses a row that doesn't belong there: one stray trip from 2008 would fail the entire March load. Every partition must contain only its own rows.
 
-**Two retries at once.** When a worker is killed, dag-scheduler gives the task to another worker, but the killed worker's task process can keep running as an orphan. Two attempts may then load the same partition at the same time. That's still safe:
-- `TRUNCATE` takes an exclusive lock on the partition, so the two transactions run one after the other.
-- Both load identical rows from the same file, so whichever commits last leaves the same result.
+**Two retries at once.** When a worker is killed, dag-scheduler gives the task to another worker, but the killed worker's task process can keep running as an orphan. Two attempts may then load the same partition at the same time.
+- For taxi months, `TRUNCATE` takes an exclusive lock on the month's table, so the two transactions would run one after the other anyway.
+- For GitHub hours it would **not** be safe on its own, and a test proved it. An hour shares its day's table with 23 other hours, so the load uses `DELETE ... WHERE` that hour instead of `TRUNCATE`. `DELETE` only locks rows that already exist. Two attempts each delete the old rows, each insert their own copy, and the hour ends up with every event twice (the hourly summary table refused it with a duplicate-key error, which is how the test noticed).
+- So every load first takes a **per-partition advisory lock** (`pg_advisory_xact_lock` on "source:partition"), held until COMMIT. The second attempt waits, then deletes what the first one committed and loads the same rows again.
+- Both attempts read the same file, so whichever commits last leaves the same result.
 
-The kill test (section 8) checks this.
+`tests/test_load.py` runs four loads of one hour at the same time and checks there is exactly one copy. The kill test (section 8) checks it with real SIGKILLs.
 
 ---
 

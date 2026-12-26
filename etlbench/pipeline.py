@@ -92,6 +92,11 @@ async def load_partition(source: str, key: str, info: RunInfo | None = None, set
         tx = conn.transaction()
         await tx.start()
         try:
+            # Two attempts at the same partition (a retry and the orphan of a killed worker) must not
+            # interleave: TRUNCATE would lock them out, but DELETE only locks rows that already exist,
+            # so both could delete, both insert, and the rows would be doubled. One lock per partition,
+            # held until COMMIT, makes the second attempt wait and then redo the work (section 5).
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"{source}:{key}")
             # Empty this partition first: the whole table if the partitions line up, otherwise
             # just this partition's time range (section 5).
             if (t_start, t_end) == (p.start, p.end):

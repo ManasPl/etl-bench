@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>etl-bench</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"
+        integrity="sha384-9nhczxUqK87bcKHh20fSQcTGD4qq5GhayNYSYWqwBkINBhOfQLg/P5HG5lF1urn4"
+        crossorigin="anonymous"></script>
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-0: #f6f6f4; --surface-1: #ffffff; --border: #e3e3e0;
+  --text-primary: #191919; --text-secondary: #666666; --grid: #ececec;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --neutral: #9c9c9c;
+  --good: #008a17; --critical: #d03b3b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-0: #111111; --surface-1: #191919; --border: #2c2c2c;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --grid: #2a2a2a;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --neutral: #6f6f6f;
+    --good: #0aac23; --critical: #eb6263;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, -apple-system, sans-serif; }
+.viz-root { background: var(--surface-0); color: var(--text-primary); min-height: 100vh; padding: 20px 28px 60px; }
+header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 16px; margin: 34px 0 4px; }
+.sub { color: var(--text-secondary); margin: 0 0 12px; max-width: 900px; }
+nav a { color: var(--text-secondary); margin-right: 14px; text-decoration: none; }
+nav a:hover { color: var(--text-primary); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 16px; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.tile .v { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .l { color: var(--text-secondary); font-size: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.card h3 { font-size: 13px; margin: 0 0 2px; }
+.card p { color: var(--text-secondary); font-size: 12px; margin: 0 0 8px; }
+.chart { position: relative; height: 230px; }
+details { margin-top: 6px; font-size: 12px; }
+summary { cursor: pointer; color: var(--text-secondary); }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 3px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--text-secondary); font-weight: 500; }
+.verdict { font-weight: 600; }
+.ok { color: var(--good); } .bad { color: var(--critical); }
+.empty { color: var(--text-secondary); font-style: italic; padding: 30px 0; text-align: center; }
+select { background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<header>
+  <h1>etl-bench</h1>
+  <nav><a href="#live">Live</a><a href="#concurrency">Concurrency</a><a href="#size">Data size</a>
+    <a href="#chaos">Kill test</a><a href="#quality">Data quality</a><a href="#feed">GitHub feed</a><a href="#runs">All runs</a></nav>
+</header>
+
+<section id="live">
+  <div class="tiles">
+    <div class="tile"><div class="v" id="t-rows">–</div><div class="l">rows / second now</div></div>
+    <div class="tile"><div class="v" id="t-procs">–</div><div class="l">task processes running</div></div>
+    <div class="tile"><div class="v" id="t-cpu">–</div><div class="l">CPU busy (all 10 cores)</div></div>
+    <div class="tile"><div class="v" id="t-mem">–</div><div class="l">memory used</div></div>
+  </div>
+  <h2>Live machine</h2>
+  <p class="sub">Sampled every second while pipelines run. Last <select id="live-min">
+    <option value="5">5</option><option value="10" selected>10</option><option value="30">30</option><option value="120">120</option></select> minutes.</p>
+  <div class="grid">
+    <div class="card"><h3>Rows processed per second</h3><p>All running loads together</p><div class="chart"><canvas id="c-rate"></canvas></div></div>
+    <div class="card"><h3>Task processes running</h3><p>dag-scheduler task subprocesses at that second</p><div class="chart"><canvas id="c-procs"></canvas></div></div>
+    <div class="card"><h3>CPU busy, % of all cores</h3><p>10 cores: 4 performance + 6 efficiency</p><div class="chart"><canvas id="c-cpu"></canvas></div></div>
+    <div class="card"><h3>Memory used, GB</h3><p>Of 16 GB; swap shown in the table</p><div class="chart"><canvas id="c-mem"></canvas></div></div>
+    <div class="card"><h3>Each core, now</h3><p>% busy in the last second</p><div class="chart"><canvas id="c-cores"></canvas></div></div>
+    <div class="card"><h3>Partitions loading now</h3><p>Rows read so far by each running attempt</p><div id="running"></div></div>
+  </div>
+</section>
+
+<section id="concurrency">
+  <h2>Concurrency: same data, more tasks at once</h2>
+  <p class="sub">Each dataset is processed at 1, 2, 4, 8, 16 and 32 tasks at once (workers × slots). Speed-up is
+    time at 1 ÷ time at N; efficiency is speed-up ÷ N. The dashed line is perfect scaling.</p>
+  <div class="grid">
+    <div class="card"><h3>Wall time, seconds</h3><p>Lower is better</p><div class="chart"><canvas id="c-wall"></canvas></div><details><summary>Table</summary><div id="tb-conc"></div></details></div>
+    <div class="card"><h3>Speed-up</h3><p>Against the same dataset at 1 task</p><div class="chart"><canvas id="c-speedup"></canvas></div></div>
+    <div class="card"><h3>Efficiency</h3><p>100% means every extra task was fully used</p><div class="chart"><canvas id="c-eff"></canvas></div></div>
+    <div class="card"><h3>Where one partition's time goes <select id="stage-ds"></select></h3>
+      <p>Average seconds per partition load, by stage</p><div class="chart"><canvas id="c-stages"></canvas></div><details><summary>Table</summary><div id="tb-stages"></div></details></div>
+  </div>
+</section>
+
+<section id="size">
+  <h2>Data size: more data, same concurrency</h2>
+  <p class="sub">Each dataset at the best concurrency level. Flat throughput means the pipeline scales linearly with data.</p>
+  <div class="grid">
+    <div class="card"><h3>Wall time, seconds</h3><p>By dataset, smallest first</p><div class="chart"><canvas id="c-size-wall"></canvas></div><details><summary>Table</summary><div id="tb-size"></div></details></div>
+    <div class="card"><h3>Throughput, million rows per second</h3><p>By dataset</p><div class="chart"><canvas id="c-size-rate"></canvas></div></div>
+  </div>
+</section>
+
+<section id="chaos">
+  <h2>Kill test</h2>
+  <p class="sub">The same dataset twice: once clean, once while workers and task processes are SIGKILLed at random.
+    Every partition must end with exactly the clean run's rows.</p>
+  <div class="tiles" id="chaos-tiles"></div>
+  <div class="grid" style="margin-top:14px">
+    <div class="card"><h3>Rows per partition: clean vs with kills</h3><p>Identical bars mean nothing was lost or duplicated</p><div class="chart"><canvas id="c-chaos"></canvas></div></div>
+    <div class="card"><h3>Kills</h3><p>Seconds into the run, and what was killed</p><div id="tb-kills"></div></div>
+  </div>
+</section>
+
+<section id="quality">
+  <h2>Data quality</h2>
+  <p class="sub">Rows rejected by the cleaning rules in sources/*.yaml, over the latest load of every partition.</p>
+  <div class="grid" id="rejects"></div>
+</section>
+
+<section id="feed">
+  <h2>The public GitHub feed is shrinking</h2>
+  <p class="sub">One sample hour a week (Wednesdays 14:00 UTC) since September 2025: events in that hour.</p>
+  <div class="grid"><div class="card"><h3>Events per sample hour</h3><p>From GitHub Archive</p><div class="chart"><canvas id="c-feed"></canvas></div><details><summary>Table</summary><div id="tb-feed"></div></details></div></div>
+</section>
+
+<section id="runs">
+  <h2>All runs</h2>
+  <div class="card" style="overflow-x:auto"><div id="tb-runs"></div></div>
+</section>
+</div>
+
+<script>
+const css = n => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(n).trim();
+const SERIES = ['--series-1', '--series-2', '--series-3'];
+const fmt = (v, d = 0) => v == null ? '–' : Number(v).toLocaleString(undefined, {maximumFractionDigits: d, minimumFractionDigits: d});
+const charts = {};
+
+function base(extra = {}) {
+  Chart.defaults.color = css('--text-secondary');
+  Chart.defaults.borderColor = css('--grid');
+  Chart.defaults.font.family = 'system-ui, -apple-system, sans-serif';
+  return {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    interaction: {mode: 'index', intersect: false},
+    plugins: {legend: {display: false, labels: {boxWidth: 10, boxHeight: 10}},
+              tooltip: {backgroundColor: css('--surface-1'), titleColor: css('--text-primary'),
+                        bodyColor: css('--text-primary'), borderColor: css('--border'), borderWidth: 1}},
+    scales: {x: {grid: {display: false}}, y: {beginAtZero: true, grid: {color: css('--grid')}}},
+    ...extra,
+  };
+}
+function draw(id, config) {
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new Chart(document.getElementById(id), config);
+}
+function table(el, cols, rows) {
+  const host = document.getElementById(el);
+  host.replaceChildren();
+  if (!rows.length) { const d = document.createElement('div'); d.className = 'empty'; d.textContent = 'No runs yet'; host.append(d); return; }
+  const t = document.createElement('table'), tr = document.createElement('tr');
+  for (const [h] of cols) { const th = document.createElement('th'); th.textContent = h; tr.append(th); }
+  t.append(tr);
+  for (const r of rows) {
+    const row = document.createElement('tr');
+    for (const [, f] of cols) { const td = document.createElement('td'); td.textContent = f(r); row.append(td); }
+    t.append(row);
+  }
+  host.append(t);
+}
+const line = (color, fill = false) => ({borderColor: css(color), backgroundColor: css(color) + '22', borderWidth: 2,
+                                        pointRadius: 0, pointHitRadius: 8, tension: 0.2, fill});
+const bar = color => ({backgroundColor: css(color), borderRadius: 4, borderSkipped: 'start', maxBarThickness: 28});
+const get = url => fetch(url).then(r => r.json());
+const time = ts => new Date(ts).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+
+async function live() {
+  const d = await get('/api/live?minutes=' + document.getElementById('live-min').value);
+  const s = d.samples, last = s[s.length - 1];
+  if (last) {
+    document.getElementById('t-rows').textContent = fmt(last.rows_per_s);
+    document.getElementById('t-procs').textContent = last.task_procs;
+    document.getElementById('t-cpu').textContent = fmt(last.cpu_avg) + '%';
+    document.getElementById('t-mem').textContent = fmt(last.mem_gb, 1) + ' GB';
+  }
+  const labels = s.map(x => time(x.ts));
+  const one = (id, key, color, max) => draw(id, {type: 'line', data: {labels, datasets: [{label: id, data: s.map(x => x[key]), ...line(color, true)}]},
+    options: base({scales: {x: {grid: {display: false}, ticks: {maxTicksLimit: 6}}, y: {beginAtZero: true, max, grid: {color: css('--grid')}}}})});
+  one('c-rate', 'rows_per_s', '--series-1');
+  one('c-procs', 'task_procs', '--series-2');
+  one('c-cpu', 'cpu_avg', '--series-1', 100);
+  one('c-mem', 'mem_gb', '--series-3', last ? Math.ceil(last.mem_total_gb) : undefined);
+  draw('c-cores', {type: 'bar', data: {labels: (last ? last.cpu : []).map((_, i) => 'core ' + (i + 1)),
+    datasets: [{label: '% busy', data: last ? last.cpu : [], ...bar('--series-1')}]},
+    options: base({scales: {x: {grid: {display: false}}, y: {beginAtZero: true, max: 100, grid: {color: css('--grid')}}}})});
+  table('running', [['partition', r => r.source + ' ' + r.partition_key], ['rows read', r => fmt(r.rows_done)],
+                    ['updated', r => time(r.updated_at)]], d.running);
+}
+
+let concData = null;
+async function concurrency() {
+  concData = await get('/api/concurrency');
+  const runs = concData.runs, datasets = [...new Set(runs.map(r => r.dataset))];
+  const levels = [...new Set(runs.map(r => r.concurrency))].sort((a, b) => a - b);
+  const legend = {display: datasets.length > 1, position: 'top', align: 'start'};
+  const by = (ds, key) => levels.map(n => (runs.find(r => r.dataset === ds && r.concurrency === n) || {})[key] ?? null);
+  const opts = (extra = {}) => { const o = base(extra); o.plugins.legend = {...o.plugins.legend, ...legend}; return o; };
+  draw('c-wall', {type: 'bar', data: {labels: levels, datasets: datasets.map((ds, i) => ({label: ds, data: by(ds, 'wall_s'), ...bar(SERIES[i])}))}, options: opts()});
+  const ideal = {label: 'perfect', data: levels, borderColor: css('--neutral'), borderDash: [5, 4], borderWidth: 1.5, pointRadius: 0};
+  draw('c-speedup', {type: 'line', data: {labels: levels, datasets: [...datasets.map((ds, i) => ({label: ds, data: by(ds, 'speedup'), ...line(SERIES[i]), pointRadius: 4})), ideal]},
+    options: opts({scales: {x: {title: {display: true, text: 'tasks at once'}, grid: {display: false}}, y: {beginAtZero: true, grid: {color: css('--grid')}}}})});
+  draw('c-eff', {type: 'line', data: {labels: levels, datasets: datasets.map((ds, i) => ({label: ds, data: by(ds, 'efficiency').map(v => v == null ? null : v * 100), ...line(SERIES[i]), pointRadius: 4}))},
+    options: opts({scales: {x: {title: {display: true, text: 'tasks at once'}, grid: {display: false}}, y: {beginAtZero: true, max: 110, grid: {color: css('--grid')}}}})});
+  table('tb-conc', [['dataset', r => r.dataset], ['tasks', r => r.concurrency], ['workers×slots', r => r.workers + '×' + r.slots],
+    ['seconds', r => fmt(r.wall_s, 1)], ['rows/s', r => fmt(r.rows_per_s)], ['speed-up', r => fmt(r.speedup, 2)],
+    ['efficiency', r => r.efficiency == null ? '–' : fmt(r.efficiency * 100) + '%'], ['state', r => r.state]], runs);
+  const sel = document.getElementById('stage-ds'), keep = sel.value;
+  sel.replaceChildren(...datasets.map(ds => { const o = document.createElement('option'); o.textContent = ds; return o; }));
+  if (datasets.includes(keep)) sel.value = keep;
+  stages();
+}
+function stages() {
+  const ds = document.getElementById('stage-ds').value, rows = (concData?.stages || []).filter(r => r.dataset === ds);
+  const parts = [['read', 'read_s', '--series-1'], ['clean', 'clean_s', '--series-2'], ['COPY', 'copy_s', '--series-3'],
+                 ['aggregate', 'aggregate_s', '--neutral']];
+  const o = base({scales: {x: {stacked: true, grid: {display: false}, title: {display: true, text: 'tasks at once'}}, y: {stacked: true, beginAtZero: true, grid: {color: css('--grid')}}}});
+  o.plugins.legend = {display: true, position: 'top', align: 'start', labels: {boxWidth: 10, boxHeight: 10}};
+  draw('c-stages', {type: 'bar', data: {labels: rows.map(r => r.concurrency),
+    datasets: parts.map(([l, k, c]) => ({label: l, data: rows.map(r => r[k]), ...bar(c), borderRadius: 0, borderColor: css('--surface-1'), borderWidth: {top: 2}}))}, options: o});
+  table('tb-stages', [['tasks', r => r.concurrency], ...parts.map(([l, k]) => [l + ' s', r => fmt(r[k], 2)])], rows);
+}
+
+async function size() {
+  const rows = await get('/api/size');
+  const labels = rows.map(r => r.dataset);
+  draw('c-size-wall', {type: 'bar', data: {labels, datasets: [{label: 'seconds', data: rows.map(r => r.wall_s), ...bar('--series-1')}]}, options: base()});
+  draw('c-size-rate', {type: 'bar', data: {labels, datasets: [{label: 'M rows/s', data: rows.map(r => r.rows_per_s / 1e6), ...bar('--series-1')}]}, options: base()});
+  table('tb-size', [['dataset', r => r.dataset], ['tasks', r => r.concurrency], ['partitions', r => r.partitions], ['rows', r => fmt(r.rows_read)],
+    ['MB', r => fmt(r.file_bytes / 1e6)], ['seconds', r => fmt(r.wall_s, 1)], ['rows/s', r => fmt(r.rows_per_s)], ['MB/s', r => fmt(r.mb_per_s, 1)]], rows);
+}
+
+async function chaos() {
+  const rows = await get('/api/chaos');
+  const clean = rows.find(r => r.details.phase === 'clean'), kills = rows.find(r => r.details.phase === 'kills');
+  const tiles = document.getElementById('chaos-tiles');
+  tiles.replaceChildren();
+  const tile = (v, l, cls) => { const t = document.createElement('div'); t.className = 'tile';
+    const a = document.createElement('div'); a.className = 'v ' + (cls || ''); a.textContent = v;
+    const b = document.createElement('div'); b.className = 'l'; b.textContent = l; t.append(a, b); tiles.append(t); };
+  if (!clean || !kills) { tile('–', 'no kill test yet'); return; }
+  const keys = Object.keys(clean.details.per_partition).sort();
+  const same = kills.state === 'success' && keys.every(k => clean.details.per_partition[k] === kills.details.per_partition[k]);
+  tile(same ? '✓ identical' : '✗ mismatch', 'per-partition rows, clean vs kills', 'verdict ' + (same ? 'ok' : 'bad'));
+  tile(fmt(kills.details.kills.length), 'processes SIGKILLed');
+  tile(fmt(kills.rows_loaded), 'rows loaded with kills (clean: ' + fmt(clean.rows_loaded) + ')');
+  tile(fmt(clean.wall_s, 0) + ' → ' + fmt(kills.wall_s, 0) + ' s', 'wall time, clean → with kills');
+  const o = base(); o.plugins.legend = {display: true, position: 'top', align: 'start', labels: {boxWidth: 10, boxHeight: 10}};
+  draw('c-chaos', {type: 'bar', data: {labels: keys, datasets: [
+    {label: 'clean', data: keys.map(k => clean.details.per_partition[k]), ...bar('--series-1')},
+    {label: 'with kills', data: keys.map(k => kills.details.per_partition[k]), ...bar('--series-2')}]}, options: o});
+  table('tb-kills', [['at second', r => fmt(r.at_s, 1)], ['killed', r => r.what], ['pid', r => r.pid]], kills.details.kills);
+}
+
+async function rejects() {
+  const d = await get('/api/rejects'), host = document.getElementById('rejects');
+  host.replaceChildren();
+  for (const [src, v] of Object.entries(d)) {
+    const card = document.createElement('div'); card.className = 'card';
+    const h = document.createElement('h3'); h.textContent = src + ': ' + fmt(v.rows_read - v.rows_loaded) + ' of ' + fmt(v.rows_read) + ' rows rejected';
+    const p = document.createElement('p'); p.textContent = fmt((v.rows_read - v.rows_loaded) / Math.max(1, v.rows_read) * 100, 2) + '% of rows read';
+    const c = document.createElement('div'); c.className = 'chart'; c.style.height = Math.max(120, v.reasons.length * 26 + 40) + 'px';
+    const cv = document.createElement('canvas'); cv.id = 'c-rej-' + src; c.append(cv); card.append(h, p, c); host.append(card);
+    const o = base({indexAxis: 'y', interaction: {mode: 'nearest', intersect: true, axis: 'y'},
+      scales: {x: {beginAtZero: true, grid: {color: css('--grid')}}, y: {grid: {display: false}}}});
+    draw(cv.id, {type: 'bar', data: {labels: v.reasons.map(r => r[0]), datasets: [{label: 'rows', data: v.reasons.map(r => r[1]), ...bar('--series-2')}]}, options: o});
+  }
+  if (!Object.keys(d).length) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = 'No loads yet'; host.append(e); }
+}
+
+async function feed() {
+  const rows = await get('/api/feed');
+  draw('c-feed', {type: 'line', data: {labels: rows.map(r => r.partition_key.slice(0, 10)),
+    datasets: [{label: 'events', data: rows.map(r => r.rows_read), ...line('--series-1', true), pointRadius: 3}]}, options: base()});
+  table('tb-feed', [['hour', r => r.partition_key], ['events', r => fmt(r.rows_read)], ['MB (gzip)', r => fmt(r.file_bytes / 1e6, 1)]], rows);
+}
+
+async function runs() {
+  table('tb-runs', [['when', r => new Date(r.started_at).toLocaleString()], ['kind', r => r.kind], ['dataset', r => r.dataset],
+    ['tasks', r => r.concurrency ?? '–'], ['state', r => r.state], ['seconds', r => fmt(r.wall_s, 1)], ['partitions', r => r.partitions ?? '–'],
+    ['rows read', r => fmt(r.rows_read)], ['rows loaded', r => fmt(r.rows_loaded)], ['MB', r => fmt(r.file_bytes / 1e6)]], await get('/api/experiments'));
+}
+
+function all() { live(); concurrency(); size(); chaos(); rejects(); feed(); runs(); }
+document.getElementById('live-min').addEventListener('change', live);
+document.getElementById('stage-ds').addEventListener('change', stages);
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', all);
+all();
+setInterval(live, 2000);
+setInterval(() => { concurrency(); size(); chaos(); rejects(); feed(); runs(); }, 30000);
+</script>
+</body>
+</html>

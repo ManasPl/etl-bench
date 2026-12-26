@@ -58,7 +58,7 @@ select { background: var(--surface-1); color: var(--text-primary); border: 1px s
 <div class="viz-root">
 <header>
   <h1>etl-bench</h1>
-  <nav><a href="#live">Live</a><a href="#concurrency">Concurrency</a><a href="#size">Data size</a>
+  <nav><a href="#live">Live</a><a href="#timeline">Task timeline</a><a href="#concurrency">Concurrency</a><a href="#size">Data size</a>
     <a href="#chaos">Kill test</a><a href="#quality">Data quality</a><a href="#feed">GitHub feed</a><a href="#runs">All runs</a></nav>
 </header>
 
@@ -80,6 +80,14 @@ select { background: var(--surface-1); color: var(--text-primary); border: 1px s
     <div class="card"><h3>Each core, now</h3><p>% busy in the last second</p><div class="chart"><canvas id="c-cores"></canvas></div></div>
     <div class="card"><h3>Partitions loading now</h3><p>Rows read so far by each running attempt</p><div id="running"></div></div>
   </div>
+</section>
+
+<section id="timeline">
+  <h2>Task timeline</h2>
+  <p class="sub">Every task attempt of one run, one row per worker slot. Gaps are idle slots; red bars are attempts that
+    failed or were killed. Run: <select id="tl-run"></select></p>
+  <div class="card"><div class="chart" id="tl-box" style="height:300px"><canvas id="c-timeline"></canvas></div>
+    <details><summary>Table</summary><div id="tb-timeline"></div></details></div>
 </section>
 
 <section id="concurrency">
@@ -293,13 +301,39 @@ async function runs() {
     ['rows read', r => fmt(r.rows_read)], ['rows loaded', r => fmt(r.rows_loaded)], ['MB', r => fmt(r.file_bytes / 1e6)]], await get('/api/experiments'));
 }
 
-function all() { live(); concurrency(); size(); chaos(); rejects(); feed(); runs(); }
+async function timeline() {
+  const sel = document.getElementById('tl-run');
+  const d = await get('/api/timeline' + (sel.value ? '?run_id=' + sel.value : ''));
+  const keep = String(d.run_id ?? '');
+  sel.replaceChildren(...d.runs.map(r => { const o = document.createElement('option'); o.value = r.run_id;
+    o.textContent = `${r.dataset} · ${r.kind}${r.phase ? ' (' + r.phase + ')' : ''} · ${r.concurrency} at once · ${new Date(r.started_at).toLocaleString()}`; return o; }));
+  sel.value = keep;
+  const a = d.attempts, lanes = [...new Set(a.map(x => x.lane))];
+  document.getElementById('tl-box').style.height = Math.max(160, lanes.length * 22 + 70) + 'px';
+  const kinds = [['load', x => x.state === 'success' && x.task_id.startsWith('load'), '--series-1'],
+                 ['extract / verify', x => x.state === 'success' && !x.task_id.startsWith('load'), '--neutral'],
+                 ['failed or killed', x => x.state !== 'success' && x.state !== 'running', '--critical'],
+                 ['running', x => x.state === 'running', '--series-2']];
+  const o = base({indexAxis: 'y', interaction: {mode: 'nearest', intersect: true},
+    scales: {x: {beginAtZero: true, title: {display: true, text: 'seconds into the run'}, grid: {color: css('--grid')}},
+             y: {stacked: true, grid: {display: false}}}});
+  o.plugins.legend = {display: true, position: 'top', align: 'start', labels: {boxWidth: 10, boxHeight: 10}};
+  o.plugins.tooltip.callbacks = {label: c => { const x = c.raw.x_; return `${x.task_id} try ${x.try_number}: ${x.state}, ${fmt(x.end_s - x.start_s, 1)} s`; }};
+  draw('c-timeline', {type: 'bar', data: {labels: lanes, datasets: kinds.map(([label, f, color]) => ({label,
+    data: a.filter(f).map(x => ({y: x.lane, x: [x.start_s, x.end_s], x_: x})), backgroundColor: css(color),
+    borderRadius: 3, borderSkipped: false, barPercentage: 0.8, categoryPercentage: 1, grouped: false}))}, options: o});
+  table('tb-timeline', [['task', r => r.task_id], ['try', r => r.try_number], ['state', r => r.state], ['slot', r => r.lane],
+    ['start s', r => fmt(r.start_s, 1)], ['end s', r => fmt(r.end_s, 1)]], a);
+}
+
+function all() { live(); timeline(); concurrency(); size(); chaos(); rejects(); feed(); runs(); }
 document.getElementById('live-min').addEventListener('change', live);
 document.getElementById('stage-ds').addEventListener('change', stages);
+document.getElementById('tl-run').addEventListener('change', timeline);
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', all);
 all();
 setInterval(live, 2000);
-setInterval(() => { concurrency(); size(); chaos(); rejects(); feed(); runs(); }, 30000);
+setInterval(() => { timeline(); concurrency(); size(); chaos(); rejects(); feed(); runs(); }, 30000);
 </script>
 </body>
 </html>

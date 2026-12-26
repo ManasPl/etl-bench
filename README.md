@@ -2,7 +2,7 @@
 
 Real public data through a real ETL pipeline, scheduled and run by [dag-scheduler](https://github.com/ManasPl/dag-scheduler), and measured: how fast it goes, how that changes with more parallel workers and more data, and whether it survives workers being killed mid-run.
 
-> **Status:** design written; code in progress. The learning notes for every concept are in [KNOWLEDGE.md](KNOWLEDGE.md).
+> **Status:** pipeline, experiments, dashboard and tests built; full-scale results being recorded. The learning notes for every concept are in [KNOWLEDGE.md](KNOWLEDGE.md).
 
 ## The data
 
@@ -31,6 +31,41 @@ Both are dirty in real ways. In January 2023 alone, 25,049 trips have a negative
 - **Live dashboard:**
   - Rows per second, CPU for each core, memory, and a timeline of every task.
   - Charts of every experiment's results.
+
+## Run it
+
+```bash
+docker compose up -d                      # scheduler DB on :5440, warehouse on :5439
+python3.12 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+
+.venv/bin/uvicorn etlbench.dashboard:app --port 8004 &   # dashboard: http://localhost:8004
+.venv/bin/python -m etlbench.sampler &                   # 1-second CPU / memory / rows samples
+
+# Download first, so timings measure processing and not the network
+.venv/bin/python -m etlbench.experiment download taxi_2023_12m
+.venv/bin/python -m etlbench.experiment download github_2025w37_1w --parallel 8
+
+# Experiments: each restarts dag-scheduler with the right workers × slots and runs the dataset's DAG
+.venv/bin/python -m etlbench.experiment concurrency taxi_2023_12m
+.venv/bin/python -m etlbench.experiment size taxi_2023_01m taxi_2023_03m taxi_2023_06m taxi_2023_12m --concurrency 8
+.venv/bin/python -m etlbench.experiment chaos taxi_2023_12m --concurrency 8 --kill-every 5
+
+# Or run dag-scheduler yourself (UI on http://localhost:8002) and trigger DAGs from its UI
+./run-cluster.sh 2 4
+```
+
+`run-cluster.sh` always points dag-scheduler at this project's own scheduler database and `dags/` folder.
+
+| Where | What |
+| --- | --- |
+| `sources/*.yaml` | The datasets: URL, partitioning, columns, derived columns, rules, aggregates, named datasets |
+| `etlbench/sources.py` | Loads and validates a config; partitions and their warehouse tables |
+| `etlbench/extract.py` | Cached download (temp file, size check, then rename) |
+| `etlbench/transform.py` | Batched read of Parquet or gzipped JSON, derived columns, rules → rejects by reason |
+| `etlbench/pipeline.py` | One partition: lock, empty, COPY batches, rebuild aggregates, COMMIT |
+| `etlbench/dagdefs.py`, `dags/etl.py` | dag-scheduler DAGs generated from the configs |
+| `etlbench/experiment.py` | Download, concurrency, data-size and kill experiments |
+| `etlbench/sampler.py`, `etlbench/dashboard.py` | Measurements and the dashboard |
 
 ## Stack
 

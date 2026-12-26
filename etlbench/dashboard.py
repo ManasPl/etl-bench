@@ -24,8 +24,10 @@ STATIC = Path(__file__).resolve().parent / "static"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.pool = await asyncpg.create_pool(Settings().warehouse_url, min_size=1, max_size=4)
+    app.state.sched = await asyncpg.create_pool(Settings().scheduler_url, min_size=1, max_size=2)
     yield
     await app.state.pool.close()
+    await app.state.sched.close()
 
 
 app = FastAPI(title="etl-bench dashboard", lifespan=lifespan)
@@ -159,3 +161,38 @@ async def experiments():
         """SELECT id, kind, label, dataset, concurrency, workers, slots, state, started_at, wall_s, partitions,
                   rows_read, rows_loaded, file_bytes FROM experiments ORDER BY started_at DESC LIMIT 200"""
     ))  # fmt: skip
+
+
+@app.get("/api/timeline")
+async def timeline(run_id: int | None = None):
+    """Every task attempt of one experiment run, packed into lanes: one lane per slot a worker
+    was using at once. Shows parallelism, stragglers, and retries after kills."""
+    runs = await q(
+        """SELECT id, run_id, kind, dataset, concurrency, details->>'phase' phase, started_at FROM experiments
+           WHERE run_id IS NOT NULL ORDER BY started_at DESC LIMIT 50"""
+    )
+    if run_id is None and runs:
+        run_id = runs[0]["run_id"]
+    async with app.state.sched.acquire() as c:
+        rows = [dict(r) for r in await c.fetch(
+            """SELECT ti.task_id, ta.try_number, ta.state, w.name worker, ta.started_at,
+                      coalesce(ta.ended_at, now()) ended_at, dr.started_at run_start
+               FROM task_attempts ta JOIN task_instances ti ON ti.id = ta.ti_id
+               JOIN dag_runs dr ON dr.id = ti.run_id JOIN workers w ON w.id = ta.worker_id
+               WHERE ti.run_id = $1 ORDER BY w.name, ta.started_at""",
+            run_id,
+        )] if run_id else []  # fmt: skip
+    lanes: dict[str, list] = {}
+    for r in rows:
+        free = lanes.setdefault(r["worker"], [])
+        i = next((k for k, end in enumerate(free) if end <= r["started_at"]), len(free))
+        if i == len(free):
+            free.append(r["ended_at"])
+        else:
+            free[i] = r["ended_at"]
+        r["lane"] = f"{r['worker']} · {i + 1}"
+        r["start_s"] = (r["started_at"] - r["run_start"]).total_seconds()
+        r["end_s"] = (r["ended_at"] - r["run_start"]).total_seconds()
+        for k in ("started_at", "ended_at", "run_start"):
+            r.pop(k)
+    return j({"runs": runs, "run_id": run_id, "attempts": rows})
